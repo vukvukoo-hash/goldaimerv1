@@ -1,0 +1,412 @@
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local MAX_DISTANCE = 500 -- studs
+local FOV_RADIUS = 200   -- pixels from screen center
+
+local settings = {aim = false, team = true, esp = true, wall = true}
+local smoothness = 1 -- 1 = instant lock, 20 = gentle
+local parts = {"Head", "Torso", "HumanoidRootPart", "Left Arm", "Right Arm", "Left Leg", "Right Leg"}
+local partIndex = 1
+local r15Names = {
+	["Torso"] = "UpperTorso",
+	["Left Arm"] = "LeftUpperArm",
+	["Right Arm"] = "RightUpperArm",
+	["Left Leg"] = "LeftUpperLeg",
+	["Right Leg"] = "RightUpperLeg",
+}
+
+local GOLD = Color3.fromRGB(255, 222, 150) -- warm fairy-light glow
+local DARK = Color3.fromRGB(22, 52, 40) -- pine green
+local PANEL = Color3.fromRGB(44, 84, 66)
+local RED = Color3.fromRGB(196, 54, 62)
+local PINK = Color3.fromRGB(255, 170, 185)
+
+---------------------------------------------------------------- UI
+local function make(class, props, parent)
+	local obj = Instance.new(class)
+	for key, value in pairs(props) do obj[key] = value end
+	obj.Parent = parent
+	return obj
+end
+
+local function round(obj, radius)
+	make("UICorner", {CornerRadius = UDim.new(0, radius or 8)}, obj)
+	return obj
+end
+
+local gui = make("ScreenGui", {Name = "GoldAimerV1", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling}, playerGui)
+local espFolder = make("Folder", {Name = "ESP"}, gui)
+
+local frame = make("Frame", {
+	Size = UDim2.fromOffset(280, 408),
+	Position = UDim2.fromOffset(20, 120),
+	BackgroundTransparency = 1,
+	Active = true,
+	Visible = false, 
+}, gui)
+
+
+for _, x in ipairs({52, 228}) do
+	local ear = round(make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromOffset(x, 6),
+		Size = UDim2.fromOffset(54, 54),
+		Rotation = 45,
+		BackgroundColor3 = DARK,
+		ZIndex = -1,
+	}, frame), 10)
+	make("UIStroke", {Color = RED, Thickness = 3}, ear)
+	round(make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.36, 0.36),
+		Size = UDim2.fromScale(0.45, 0.45),
+		BackgroundColor3 = PINK,
+		BorderSizePixel = 0,
+	}, ear), 6)
+end
+
+local background = round(make("Frame", {
+	Size = UDim2.fromScale(1, 1),
+	BackgroundColor3 = DARK,
+	ClipsDescendants = true,
+	ZIndex = 0,
+}, frame), 22)
+make("UIStroke", {Color = RED, Thickness = 3}, background)
+
+-- falling snow
+for _ = 1, 25 do
+	local size = math.random(3, 6)
+	local x = math.random(4, 96) / 100
+	local flake = round(make("Frame", {
+		Size = UDim2.fromOffset(size, size),
+		Position = UDim2.new(x, 0, 0, -10),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundTransparency = 0.35,
+		BorderSizePixel = 0,
+	}, background), 6)
+	TweenService:Create(flake,
+		TweenInfo.new(math.random(40, 90) / 10, Enum.EasingStyle.Linear, Enum.EasingDirection.In, -1, false, math.random(0, 50) / 10),
+		{Position = UDim2.new(x + math.random(-10, 10) / 100, 0, 1, 10)}):Play()
+end
+
+local function text(class, str, y, height, parent)
+	return make(class, {
+		Text = str,
+		Size = UDim2.new(1, -32, 0, height),
+		Position = UDim2.fromOffset(16, y),
+		BackgroundColor3 = PANEL,
+		BackgroundTransparency = class == "TextLabel" and 1 or 0,
+		TextColor3 = Color3.new(1, 1, 1),
+		Font = Enum.Font.FredokaOne,
+		TextSize = 14,
+	}, parent or frame)
+end
+
+local title = text("TextLabel", "🎄 GoldAimerV1 🎄", 8, 34)
+title.TextColor3 = GOLD
+title.TextSize = 20
+title.Active = true
+
+local smoothLabel = text("TextLabel", "", 46, 20)
+local bar = round(text("TextButton", "", 74, 10))
+bar.AutoButtonColor = false
+local fill = round(make("Frame", {BackgroundColor3 = RED, BorderSizePixel = 0}, bar))
+
+local partButton = round(text("TextButton", "", 98, 36))
+
+local function refresh()
+	smoothLabel.Text = "smoothness  " .. smoothness
+	fill.Size = UDim2.fromScale((smoothness - 1) / 19, 1)
+	partButton.Text = "aim at  " .. parts[partIndex]
+end
+
+partButton.Activated:Connect(function()
+	partIndex = partIndex % #parts + 1
+	refresh()
+end)
+
+local function toggle(name, key, y)
+	local button = round(text("TextButton", "", y, 36))
+	local function draw()
+		button.Text = name .. (settings[key] and "  🎁" or "  ·  off")
+		button.BackgroundColor3 = settings[key] and RED or PANEL
+		button.TextColor3 = Color3.new(1, 1, 1)
+	end
+	local function flip()
+		settings[key] = not settings[key]
+		draw()
+	end
+	button.Activated:Connect(flip)
+	draw()
+	return flip
+end
+
+local flipAim = toggle("aim", "aim", 142)
+toggle("team check", "team", 184)
+toggle("esp", "esp", 226)
+toggle("wall check", "wall", 268)
+local aimKey = Enum.KeyCode.Q
+local waitingForKey = false
+local keyButton = round(text("TextButton", "toggle key  Q", 310, 36))
+keyButton.Activated:Connect(function()
+	waitingForKey = true
+	keyButton.Text = "Press any key..."
+end)
+
+local status = text("TextLabel", "press Q to start aiming", 360, 30)
+status.TextColor3 = GOLD
+refresh()
+
+---------------------------------------------------------------- Input
+local sliding, moving = false, false
+local loaded = false
+local dragStart, frameStart
+
+local function isPress(input)
+	return input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch
+end
+
+local function slide(x)
+	local a = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+	smoothness = math.floor(1 + a * 19 + 0.5)
+	refresh()
+end
+
+bar.InputBegan:Connect(function(input)
+	if isPress(input) then
+		sliding = true
+		slide(input.Position.X)
+	end
+end)
+
+title.InputBegan:Connect(function(input)
+	if isPress(input) then
+		moving, dragStart, frameStart = true, input.Position, frame.Position
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if input.UserInputType ~= Enum.UserInputType.MouseMovement
+		and input.UserInputType ~= Enum.UserInputType.Touch then return end
+	if sliding then slide(input.Position.X) end
+	if moving then
+		local delta = input.Position - dragStart
+		frame.Position = frameStart + UDim2.fromOffset(delta.X, delta.Y)
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if isPress(input) then sliding, moving = false, false end
+end)
+
+UserInputService.InputBegan:Connect(function(input, processed)
+	local key = input.KeyCode
+	if key == Enum.KeyCode.Unknown or UserInputService:GetFocusedTextBox() then return end
+
+	if waitingForKey then
+		if key ~= Enum.KeyCode.M then aimKey = key end -- M is the menu key
+		waitingForKey = false
+		keyButton.Text = "toggle key  " .. aimKey.Name
+	elseif not processed and key == aimKey then
+		flipAim()
+	elseif not processed and key == Enum.KeyCode.M and loaded then
+		frame.Visible = not frame.Visible
+	end
+end)
+
+---------------------------------------------------------------- Targets
+local function isEnemy(character)
+	if not character or character == player.Character or not character:IsDescendantOf(workspace) then
+		return false
+	end
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if not humanoid or humanoid.Health <= 0 then return false end
+	local other = Players:GetPlayerFromCharacter(character)
+	if settings.team and other and player.Team and other.Team == player.Team then
+		return false
+	end
+	return true
+end
+
+local function getPart(character)
+	local name = parts[partIndex]
+	return character:FindFirstChild(name)
+		or (r15Names[name] and character:FindFirstChild(r15Names[name]))
+end
+
+local function canSee(part, character)
+	if not settings.wall then return true end
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = {player.Character}
+	local origin = workspace.CurrentCamera.CFrame.Position
+	local hit = workspace:Raycast(origin, part.Position - origin, params)
+	return hit == nil or hit.Instance:IsDescendantOf(character)
+end
+
+---------------------------------------------------------------- ESP
+local characters = {} -- every character with a Humanoid
+local esp = {}
+
+local function removeEsp(character)
+	if esp[character] then
+		esp[character].highlight:Destroy()
+		esp[character].tag:Destroy()
+		esp[character] = nil
+	end
+end
+
+local function updateEsp()
+	for character in pairs(esp) do
+		if not settings.esp or not isEnemy(character) then removeEsp(character) end
+	end
+	if not settings.esp then return end
+
+	for _, character in ipairs(characters) do
+		local head = isEnemy(character) and character:FindFirstChild("Head")
+		if not head then continue end
+		if not esp[character] then
+			local highlight = make("Highlight", {
+				Adornee = character,
+				FillColor = RED,
+				FillTransparency = 0.6,
+				OutlineColor = Color3.fromRGB(90, 220, 130),
+				DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+			}, espFolder)
+			local tag = make("BillboardGui", {
+				Size = UDim2.fromOffset(200, 24),
+				StudsOffset = Vector3.new(0, 2, 0),
+				AlwaysOnTop = true,
+			}, espFolder)
+			local label = text("TextLabel", "", 0, 24, tag)
+			label.TextColor3 = GOLD
+			label.TextStrokeTransparency = 0
+			esp[character] = {highlight = highlight, tag = tag, label = label}
+		end
+		local entry = esp[character]
+		entry.tag.Adornee = head
+		local distance = (head.Position - workspace.CurrentCamera.CFrame.Position).Magnitude
+		local health = character:FindFirstChildOfClass("Humanoid").Health
+		entry.label.Text = string.format("%s | %d HP | %d studs", character.Name, health, distance)
+	end
+end
+
+task.spawn(function()
+	while true do
+		local found = {}
+		for _, obj in ipairs(workspace:GetDescendants()) do
+			if obj:IsA("Humanoid") then table.insert(found, obj.Parent) end
+		end
+		characters = found
+		updateEsp()
+		task.wait(0.25)
+	end
+end)
+
+---------------------------------------------------------------- Lock on
+local locked = nil
+
+local function findTarget()
+	local camera = workspace.CurrentCamera
+	local center = camera.ViewportSize / 2
+	local best, bestDistance = nil, FOV_RADIUS
+	for _, character in ipairs(characters) do
+		local part = isEnemy(character) and getPart(character)
+		if not part then continue end
+		local pos, onScreen = camera:WorldToViewportPoint(part.Position)
+		if not onScreen or pos.Z > MAX_DISTANCE then continue end
+		local distance = (Vector2.new(pos.X, pos.Y) - center).Magnitude
+		if distance < bestDistance and canSee(part, character) then
+			best, bestDistance = character, distance
+		end
+	end
+	return best
+end
+
+RunService:BindToRenderStep("GoldAimerV1", Enum.RenderPriority.Camera.Value + 1, function(dt)
+	if not settings.aim then
+		locked = nil
+		status.Text = "aim is napping (press " .. aimKey.Name .. ")"
+		return
+	end
+
+	-- stay on the same target until it dies, hides or becomes a teammate
+	local part = locked and isEnemy(locked) and getPart(locked)
+	if not part or not canSee(part, locked) then
+		locked = findTarget()
+		part = locked and getPart(locked)
+	end
+	if not part then
+		status.Text = "nobody on the naughty list nearby"
+		return
+	end
+
+	status.Text = "unwrapping " .. locked.Name
+	local camera = workspace.CurrentCamera
+	local goal = CFrame.lookAt(camera.CFrame.Position, part.Position)
+	local alpha = smoothness == 1 and 1 or 1 - math.exp(-dt * 60 / smoothness)
+	camera.CFrame = camera.CFrame:Lerp(goal, alpha)
+end)
+
+---------------------------------------------------------------- Intro animation
+local function tween(obj, time, goal, style, direction)
+	local t = TweenService:Create(obj, TweenInfo.new(time,
+		style or Enum.EasingStyle.Quad, direction or Enum.EasingDirection.Out), goal)
+	t:Play()
+	return t
+end
+
+task.spawn(function()
+	local splash = make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(0, 0),
+		BackgroundColor3 = DARK,
+		ClipsDescendants = true,
+	}, gui)
+	round(splash, 18)
+	make("UIStroke", {Color = GOLD, Thickness = 3}, splash)
+
+	local star = text("TextLabel", "🎅", 14, 70, splash)
+	star.TextColor3 = GOLD
+	star.TextSize = 64
+
+	local name = text("TextLabel", "", 92, 30, splash)
+	name.TextColor3 = GOLD
+	name.TextSize = 24
+
+	local track = round(text("TextButton", "", 140, 8, splash))
+	track.AutoButtonColor = false
+	local progress = round(make("Frame", {
+		Size = UDim2.fromScale(0, 1),
+		BackgroundColor3 = GOLD,
+		BorderSizePixel = 0,
+	}, track))
+
+	-- pop open, spin the star, type the name, fill the bar
+	tween(splash, 0.6, {Size = UDim2.fromOffset(320, 170)}, Enum.EasingStyle.Back).Completed:Wait()
+	tween(star, 1.6, {Rotation = 720}, Enum.EasingStyle.Quart, Enum.EasingDirection.InOut)
+	tween(progress, 1.8, {Size = UDim2.fromScale(1, 1)}, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+	local full = "GoldAimerV1"
+	for i = 1, #full do
+		name.Text = string.sub(full, 1, i)
+		task.wait(0.09)
+	end
+	task.wait(1)
+
+	tween(splash, 0.4, {Size = UDim2.fromOffset(0, 0)}, Enum.EasingStyle.Back, Enum.EasingDirection.In).Completed:Wait()
+	splash:Destroy()
+
+	local scale = make("UIScale", {Scale = 0}, frame)
+	frame.Visible = true
+	loaded = true
+	tween(scale, 0.5, {Scale = 1}, Enum.EasingStyle.Back)
+end)
